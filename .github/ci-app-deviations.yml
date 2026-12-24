@@ -1,0 +1,9 @@
+# Differences from the app-baseline scaffold that this repo keeps on purpose.
+- workflow: claude-code-review.yml
+  field: jobs.runner
+  value: absent
+  reason: The review keeps the repo's own runner (CI_RUNS_ON, then hosted). Moving runners is a separate change.
+- workflow: claude-code-review.yml
+  field: jobs.review.needs
+  value: absent
+  reason: There is no runner selector job in this file, so the review needs nothing (see jobs.runner).

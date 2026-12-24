@@ -1,79 +1,71 @@
 name: Claude Code Review
 
+# Copy to .github/workflows/claude-code-review.yml in a repository that should use the review loop.
+# The Infisical coordinates are the adopter's, so they come from repository variables, not from this file.
+# Pin BOTH the `uses:` ref and `tooling-ref` to the same commit SHA of datacrew-space/ci-workflows,
+# and bump them together in a reviewed PR (Renovate or Dependabot can do it).
+
 on:
   pull_request:
-    types: [opened, synchronize, ready_for_review, reopened]
-    # Optional: Only run on specific file changes
-    # paths:
-    #   - "src/**/*.ts"
-    #   - "src/**/*.tsx"
-    #   - "src/**/*.js"
-    #   - "src/**/*.jsx"
+    # Keep `edited`. A stacked PR that GitHub retargets to the base branch after its parent merges
+    # fires `edited`, not `synchronize`. The review is skipped while the PR targets another branch, and a
+    # skipped review counts as a pass, so without a run on the retarget the PR could merge unreviewed.
+    # Title and body edits are ignored by the `if:` and the concurrency group below.
+    types: [opened, synchronize, ready_for_review, reopened, edited]
 
-# A review of a superseded head is wasted tokens; review only the latest push.
+# A review of a superseded head is wasted tokens; review only the latest push. Except the
+# responder's own push: that run waits, so the run that pushed still reaches its `report` job.
 concurrency:
-  group: claude-review-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: claude-review-${{ github.event.pull_request.number }}${{ github.event.action == 'edited' && github.event.changes.base == null && '-edit' || '' }}
+  cancel-in-progress: ${{ github.event.sender.login != 'ci-review-responder[bot]' }}
+
+permissions:
+  contents: read
+  statuses: write
+  pull-requests: write
+  issues: write
+  checks: read
+  actions: read
 
 jobs:
-  claude-review:
-    if: ${{ !github.event.pull_request.draft }}
-
-    # PUBLIC repo — keep CI_RUNS_ON unset or GitHub-hosted.
-    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
-    permissions:
-      contents: read
-      pull-requests: read
-      issues: read
-      id-token: write
-
+  # Says so on the pull request when the review is switched off (the variable is `false`), so a repo never goes
+  # unreviewed by accident. A warning annotation and a summary line: not a failing check, no checkout, no token,
+  # no secret. Not on `edited`.
+  review-off-notice:
+    if: ${{ vars.CI_CODE_REVIEWER_ENABLED == 'false' && github.event.action != 'edited' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-
-      - name: Fetch Claude Code OAuth token from Infisical
-        uses: Infisical/secrets-action@v1.0.15
-        with:
-          method: "universal"
-          client-id: ${{ secrets.INFISICAL_CLIENT_ID }}
-          client-secret: ${{ secrets.INFISICAL_CLIENT_SECRET }}
-          domain: "https://infisical.datacrew.space"
-          project-slug: "hostinger_vps"
-          env-slug: "prod"
-          secret-path: "/claude"
-
-      # continue-on-error so a tooling failure (usage limit, auth, action startup)
-      # cannot turn the PR red; the next step decides whether it was tooling or a
-      # real review error. Keep this workflow non-required in branch protection.
-      - name: Run Claude Code Review
-        id: claude-review
-        continue-on-error: true
-        uses: anthropics/claude-code-action@v1
-        with:
-          claude_code_oauth_token: ${{ env.CLAUDE_CODE_OAUTH_TOKEN }}
-          plugin_marketplaces: 'https://github.com/anthropics/claude-code.git'
-          plugins: 'code-review@claude-code-plugins'
-          prompt: '/code-review:code-review ${{ github.repository }}/pull/${{ github.event.pull_request.number }}'
-          # See https://github.com/anthropics/claude-code-action/blob/main/docs/usage.md
-          # or https://code.claude.com/docs/en/cli-reference for available options
-
-      # Classify a failed action step with .github/scripts/classify-claude-review.sh
-      # (tests: .github/scripts/tests/test-classify-claude-review.sh). Tooling means
-      # the result is is_error, <= 1 turn and $0 (observed 2026-10-14..18). A missing
-      # execution file stays RED: it can't be told apart from permanent misconfiguration
-      # (bad prompt, plugin marketplace, bot actor), and hiding that is worse than a red
-      # non-required check. Infisical fetch failure is a separate step and stays red.
-      - name: Classify claude-review outcome
-        if: ${{ always() && steps.claude-review.outcome == 'failure' }}
-        env:
-          EXEC_FILE: ${{ steps.claude-review.outputs.execution_file }}
+      - name: Say that the code reviewer is off
         run: |
-          if kind=$(bash .github/scripts/classify-claude-review.sh "${EXEC_FILE}"); then
-            echo "::warning title=claude-review skipped::tooling failure ($kind); not a review result"
-            echo "claude-review skipped: tooling failure ($kind); not a review result" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          echo "::error::claude-review failed: real review error or no execution file (see the action step log)"
-          exit 1
+          echo "::warning title=CI code reviewer is off::This pull request was not reviewed by the CI code reviewer. The owner turns it on by deleting the repository variable CI_CODE_REVIEWER_ENABLED or setting it to anything but false."
+          echo "CI code reviewer is off: the repository variable CI_CODE_REVIEWER_ENABLED is false. Delete it to review pull requests." >> "$GITHUB_STEP_SUMMARY"
+
+  review:
+    # On by default once this file is merged: set the secrets and variables first (see set-up-ci-flows in
+    # datacrew-space/ci-workflows). The repository variable CI_CODE_REVIEWER_ENABLED=false turns the reviewer off.
+    if: ${{ vars.CI_CODE_REVIEWER_ENABLED != 'false' && (github.event.action != 'edited' || github.event.changes.base != null) }}
+    uses: datacrew-space/ci-workflows/.github/workflows/claude-code-review.yml@17eac7e8d11c67015077bc0fb72b06518010612b
+    with:
+      tooling-ref: 17eac7e8d11c67015077bc0fb72b06518010612b
+      infisical-domain: https://infisical.datacrew.space
+      infisical-project-slug: hostinger_vps
+      runs-on: ${{ vars.CI_RUNS_ON || '"ubuntu-latest"' }}
+      # responder-bot-login: my-responder   # only if your responder App is not ci-review-responder
+      # responder-bot-id: "123456"          # that App's bot user id; also change the cancel-in-progress
+      #                                     # line above from ci-review-responder[bot] to it
+      # base-branch: main                     # a LITERAL name; PRs on other bases (stacks) are skipped.
+      #                                       # Never pass ${{ github.event.pull_request.base.ref }}.
+      # protected-paths-extra: |              # globs, one per line, always protected
+      #   *auth*.py
+      #   */generated/*
+      # reviewer-agent: .agents/agents/code-reviewer.md   # read from the BASE branch, not the PR; if it is
+      # responder-agent: .agents/agents/review-responder.md # not there yet, the generic template is used (warning)
+      # push-runs-on: '"ubuntu-latest"'       # JSON; unset disables the responder's push
+      # Bots that open or ready PRs here, so their PRs are reviewed: the dispatcher's App and the ready-when-green
+      # App (dispatch-ready-issues.yml, ready-when-green.yml). Logins only, never `*`.
+      allowed-bots: ci-implementer,ci-review-orchestrator
+    secrets:
+      INFISICAL_CLIENT_ID: ${{ secrets.INFISICAL_CLIENT_ID }}
+      INFISICAL_CLIENT_SECRET: ${{ secrets.INFISICAL_CLIENT_SECRET }}
