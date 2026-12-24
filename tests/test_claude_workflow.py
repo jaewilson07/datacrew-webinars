@@ -4,13 +4,13 @@ The checkout, secret-fetch and claude-code-action steps (and their action pins) 
 datacrew-space/ci-workflows, so this file holds no steps and no action versions.
 """
 
+import re
 from pathlib import Path
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 SHARED_MENTION_WORKFLOW = "datacrew-space/ci-workflows/.github/workflows/claude-mention.yml"
-SHARED_MENTION_SHA = "f838ff0adefdfcfa4924c9f092d23348aff7b8c5"  # pragma: allowlist secret
 
 
 def _load() -> dict:
@@ -23,7 +23,10 @@ def test_claude_yml_is_a_pinned_caller_of_the_shared_mention_workflow():
     doc = _load()
     assert set(doc["jobs"]) == {"claude"}
     job = doc["jobs"]["claude"]
-    assert job["uses"] == f"{SHARED_MENTION_WORKFLOW}@{SHARED_MENTION_SHA}"
+    workflow, _, ref = job["uses"].partition("@")
+    assert workflow == SHARED_MENTION_WORKFLOW
+    # Any full commit SHA: Renovate moves the pin, so naming one here would fail each of its updates.
+    assert re.fullmatch(r"[0-9a-f]{40}", ref), ref
     assert set(job) == {"uses", "permissions", "with", "secrets"}
     # PyYAML reads the bare key `on` as boolean True.
     assert doc.get("on", doc.get(True)) == {
