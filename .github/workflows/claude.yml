@@ -26,7 +26,7 @@ permissions:
 
 jobs:
   claude:
-    uses: datacrew-space/ci-workflows/.github/workflows/claude-mention.yml@f838ff0adefdfcfa4924c9f092d23348aff7b8c5
+    uses: datacrew-space/ci-workflows/.github/workflows/claude-mention.yml@17eac7e8d11c67015077bc0fb72b06518010612b
     permissions:
       contents: read
       pull-requests: read
